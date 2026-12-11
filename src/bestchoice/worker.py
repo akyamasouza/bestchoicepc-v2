@@ -7,6 +7,7 @@ import time
 from bestchoice.core.config import settings
 from bestchoice.core.db import async_session_factory
 from bestchoice.core.logging import configure_logging
+from bestchoice.modules.ingestion.cloakbrowser_pichau import PichauCloakBrowserConnector
 from bestchoice.modules.ingestion.connectors import (
     KabumRetailConnector,
     OfferConnector,
@@ -42,6 +43,13 @@ async def process_next_job() -> bool:
                     connector = KabumRetailConnector()
                 elif connector_name == "terabyte":
                     connector = TerabyteRetailConnector()
+                elif connector_name == "pichau":
+                    connector = PichauCloakBrowserConnector(
+                        license_key=(
+                            settings.cloakbrowser_license_key
+                            or settings.cloakbrowser_api_key
+                        ),
+                    )
                 else:
                     connector = TelegramConnector(
                         api_id=settings.telegram_api_id,
@@ -95,6 +103,9 @@ async def _enqueue_periodic_jobs(
             await queue.enqueue(job_type="sync_offers", payload={"connector": "kabum", "limit": 60})
             await queue.enqueue(
                 job_type="sync_offers", payload={"connector": "terabyte", "limit": 60}
+            )
+            await queue.enqueue(
+                job_type="sync_offers", payload={"connector": "pichau", "limit": 40}
             )
             await queue.enqueue(
                 job_type="sync_offers", payload={"connector": "telegram", "limit": 100}

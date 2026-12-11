@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     openrouter_model: str = "google/gemini-2.0-flash-001"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_daily_budget_calls: int = 200
+    cloakbrowser_api_key: str = ""
+    cloakbrowser_license_key: str = ""
 
     telegram_api_id: int | None = None
     telegram_api_hash: str = ""
