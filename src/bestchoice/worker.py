@@ -11,6 +11,7 @@ from bestchoice.modules.ingestion.connectors import (
     KabumRetailConnector,
     OfferConnector,
     TelegramConnector,
+    TerabyteRetailConnector,
 )
 from bestchoice.modules.ingestion.jobs import IngestionPipelineService, JobQueueService
 from bestchoice.modules.ingestion.tech_sources import (
@@ -39,6 +40,8 @@ async def process_next_job() -> bool:
                 connector: OfferConnector
                 if connector_name == "kabum":
                     connector = KabumRetailConnector()
+                elif connector_name == "terabyte":
+                    connector = TerabyteRetailConnector()
                 else:
                     connector = TelegramConnector(
                         api_id=settings.telegram_api_id,
@@ -90,6 +93,9 @@ async def _enqueue_periodic_jobs(
         async with async_session_factory() as session:
             queue = JobQueueService(session)
             await queue.enqueue(job_type="sync_offers", payload={"connector": "kabum", "limit": 60})
+            await queue.enqueue(
+                job_type="sync_offers", payload={"connector": "terabyte", "limit": 60}
+            )
             await queue.enqueue(
                 job_type="sync_offers", payload={"connector": "telegram", "limit": 100}
             )

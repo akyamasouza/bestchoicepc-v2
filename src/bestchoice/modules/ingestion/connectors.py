@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html as html_lib
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -120,6 +122,94 @@ class KabumRetailConnector:
                             url=prod_url,
                         )
                     )
+        finally:
+            if own_client:
+                await client.aclose()
+
+        return payloads[:limit]
+
+
+class TerabyteRetailConnector:
+    source_name = "terabyte"
+    base_url = "https://www.terabyteshop.com.br"
+    category_paths = (
+        "hardware/processadores",
+        "hardware/placas-de-video",
+        "hardware/placas-mae",
+        "hardware/memorias",
+        "hardware/hard-disk",
+        "hardware/fontes",
+    )
+
+    def __init__(self, *, http_client: httpx.AsyncClient | None = None) -> None:
+        self._http_client = http_client
+
+    async def fetch_recent(self, *, limit: int = 50) -> list[RawOfferPayload]:
+        per_category = max(1, limit // len(self.category_paths))
+        now = datetime.now(UTC)
+        payloads: list[RawOfferPayload] = []
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            )
+        }
+
+        own_client = self._http_client is None
+        client = self._http_client or httpx.AsyncClient(
+            timeout=20.0, headers=headers, follow_redirects=True
+        )
+        try:
+            for cat_path in self.category_paths:
+                resp = await client.get(f"{self.base_url}/{cat_path}")
+                if resp.status_code != 200:
+                    continue
+                cards = resp.text.split('<div class="product-item__box">')[1:]
+                added = 0
+                for card in cards:
+                    if added >= per_category:
+                        break
+                    link_match = re.search(
+                        r'class="product-item__name"\s+href="(https://www\.terabyteshop\.com\.br/produto/(\d+)/[^"]+)"\s+title="([^"]+)"',
+                        card,
+                    )
+                    price_match = re.search(
+                        r'class="product-item__new-price">\s*<span>\s*R\$\s*([\d\.]+,\d{2})\s*</span>',
+                        card,
+                    )
+                    if not link_match or not price_match:
+                        continue
+                    prod_url = link_match.group(1)
+                    prod_id = link_match.group(2)
+                    title = html_lib.unescape(link_match.group(3)).strip()
+                    pix_str = price_match.group(1)
+
+                    card_match = re.search(
+                        r'class="product-item__juros">\s*<span>(\d+)x</span>\s*<small>[^<]*</small>\s*<span>\s*R\$\s*([\d\.]+,\d{2})\s*</span>',
+                        card,
+                    )
+                    if card_match:
+                        installments = int(card_match.group(1))
+                        inst_val = float(card_match.group(2).replace(".", "").replace(",", "."))
+                        card_str = f"{installments * inst_val:.2f}".replace(".", ",")
+                    else:
+                        card_str = pix_str
+
+                    raw_text = (
+                        f"{title}\n"
+                        f"R$ {pix_str} no pix ou R$ {card_str} no cartao\n"
+                        f"{prod_url}"
+                    )
+                    payloads.append(
+                        RawOfferPayload(
+                            source_connector=self.source_name,
+                            external_id=f"terabyte:{prod_id}:{now.strftime('%Y%m%d')}",
+                            raw_text=raw_text,
+                            observed_at=now,
+                            url=prod_url,
+                        )
+                    )
+                    added += 1
         finally:
             if own_client:
                 await client.aclose()

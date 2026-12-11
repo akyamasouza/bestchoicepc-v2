@@ -8,7 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from bestchoice.core.db import Base
 from bestchoice.modules.catalog.enums import ComponentCategory
 from bestchoice.modules.catalog.models import BenchmarkMeasurement, Component, ComponentAlias
-from bestchoice.modules.ingestion.connectors import KabumRetailConnector
+from bestchoice.modules.ingestion.connectors import (
+    KabumRetailConnector,
+    TerabyteRetailConnector,
+)
 from bestchoice.modules.ingestion.matcher import parse_offer_text
 from bestchoice.modules.ingestion.tech_sources import (
     CybeneticsConnector,
@@ -166,3 +169,34 @@ async def test_kabum_retail_connector() -> None:
     assert parsed.store_slug == "kabum"
     assert parsed.price_pix == 2899.99
     assert parsed.price_card == 3411.75
+
+
+async def test_terabyte_retail_connector() -> None:
+    html = """
+    <div class="product-item__box">
+      <a class="product-item__name"
+         href="https://www.terabyteshop.com.br/produto/20782/ryzen-5-5500"
+         title="Processador AMD Ryzen 5 5500 AM4">
+        <h2>Processador AMD Ryzen 5 5500 AM4</h2>
+      </a>
+      <div class="product-item__new-price">
+        <span>R$ 649,99</span><small>à vista no Pix</small>
+      </div>
+      <div class="product-item__juros">
+        <span>12x</span><small> de </small><span>R$ 63,72</span>
+      </div>
+    </div>
+    """
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=html)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        connector = TerabyteRetailConnector(http_client=http_client)
+        items = await connector.fetch_recent(limit=12)
+
+    assert len(items) == 6
+    parsed = parse_offer_text(items[0].raw_text, fallback_url=items[0].url)
+    assert parsed.store_slug == "terabyte"
+    assert parsed.price_pix == 649.99
+    assert parsed.price_card == 764.64

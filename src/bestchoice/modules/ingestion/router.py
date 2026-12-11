@@ -20,7 +20,7 @@ router = APIRouter(
 
 
 class SyncTriggerRequest(BaseModel):
-    connector: Literal["telegram", "kabum"] = "telegram"
+    connector: Literal["telegram", "kabum", "terabyte"] = "telegram"
     limit: int = Field(default=50, ge=1, le=200)
 
 
