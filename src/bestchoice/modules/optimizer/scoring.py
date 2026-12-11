@@ -110,12 +110,39 @@ def score_complete_build(
 
     market_health = _clamp(sum(market_scores) / len(market_scores)) if market_scores else 85.0
 
-    # Component quality (supporting cast)
+    # Component quality (supporting cast) + dynamic PSU headroom
+    ram_modules = int(ram.specs.get("module_count") or 1)
+    ram_capacity = int(ram.specs.get("capacity_gb") or 8)
+    ram_penalty = 0.0
+    if ram_modules < 2:
+        ram_penalty += 12.0
+    if ram_capacity < 16:
+        ram_penalty += 15.0
+
+    psu_wattage = int(psu.specs.get("wattage_w") or 0)
+    psu_atx = str(psu.specs.get("atx_version") or "")
+    psu_atx3 = bool(psu.specs.get("has_12v_2x6")) or ("3.0" in psu_atx or "3.1" in psu_atx)
+    gpu_tdp = int(gpu.specs.get("tdp_w") or 0)
+    psu_adj = 0.0
+    if psu_wattage > 0 and compat_report.estimated_system_tdp_w > 0:
+        ratio = psu_wattage / compat_report.estimated_system_tdp_w
+        if ratio < 1.35:
+            psu_adj -= 12.0
+        elif 1.55 <= ratio <= 2.30:
+            psu_adj += 6.0
+    if budget >= 7500.0 or gpu_tdp >= 220:
+        if 0 < psu_wattage < 750:
+            psu_adj -= 10.0
+        if psu_atx3:
+            psu_adj += 5.0
+
     quality_score = _clamp(
         0.35 * psu.composite_score
         + 0.25 * mobo.composite_score
         + 0.20 * ssd.composite_score
         + 0.20 * ram.composite_score
+        - ram_penalty
+        + psu_adj
     )
 
     # Longevity (platform + GPU VRAM + PSU ATX3)
@@ -127,6 +154,8 @@ def score_complete_build(
     )
 
     w_perf, w_val, w_mkt, w_qual, w_long = STRATEGY_WEIGHTS[strategy]
+    if strategy == "balanced" and use_case in ("competitive", "aaa") and budget >= 8000.0:
+        w_perf, w_val = 0.42, 0.18
     final_score = _clamp(
         w_perf * build_perf
         + w_val * value_score

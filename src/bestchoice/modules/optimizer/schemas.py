@@ -4,17 +4,35 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from bestchoice.modules.catalog.enums import ComponentCategory
 from bestchoice.modules.compatibility.schemas import CompatibilityIssue
 
 
 class BuildRecommendRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "budget": 6000,
+                "use_case": "aaa",
+                "resolution": "1080p",
+                "strategy": "balanced",
+                "reserve_for_case_cooler_brl": 0.0,
+                "limit": 5,
+            }
+        }
+    )
+
     budget: float = Field(..., gt=500.0, description="Total PC budget in BRL")
-    use_case: Literal["competitive", "aaa", "hybrid", "value"] = "balanced" if False else "value"
+    use_case: Literal["competitive", "aaa", "hybrid", "value"] = "value"
     resolution: Literal["1080p", "1440p", "4k"] = "1080p"
     strategy: Literal["best_value_now", "balanced", "upgrade_path"] = "balanced"
+    reserve_for_case_cooler_brl: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Optional BRL reserve for case and CPU cooler outside the 6 core parts",
+    )
     owned_parts: dict[ComponentCategory, uuid.UUID] = Field(default_factory=dict)
     limit: int = Field(default=5, ge=1, le=10)
     include_stale: bool = False

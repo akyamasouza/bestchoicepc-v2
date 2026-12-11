@@ -93,11 +93,18 @@ def compute_metrics_from_observations(
 
     recent_window = ref_now - timedelta(days=7)
     recent_obs = [o for o in obs_30d if _ensure_utc(o.observed_at) >= recent_window]
+    median_30d = median(prices_30d) if prices_30d else None
     if recent_obs:
-        best_now = min(
+        recent_prices = [
             float(o.price_pix if o.price_pix is not None else o.price_card)
             for o in recent_obs
-        )
+        ]
+        # Guard against single-sample extreme low-price outliers (< 35% of 30d median)
+        if median_30d is not None and len(prices_30d) >= 3:
+            sane_prices = [p for p in recent_prices if p >= median_30d * 0.35]
+            if sane_prices:
+                recent_prices = sane_prices
+        best_now = min(recent_prices)
     else:
         best_now = float(
             latest_obs.price_pix if latest_obs.price_pix is not None else latest_obs.price_card
@@ -110,7 +117,7 @@ def compute_metrics_from_observations(
         offer_count_90d=offer_count_90d,
         days_since_last_offer=days_since,
         best_price_now=round(best_now, 2),
-        median_price_30d=round(median(prices_30d), 2) if prices_30d else None,
+        median_price_30d=round(median_30d, 2) if median_30d is not None else None,
         p20_price_90d=round(_percentile(prices_90d, 0.20), 2),
         store_count_30d=len({o.store_id for o in obs_30d}),
     )

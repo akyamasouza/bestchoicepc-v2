@@ -306,3 +306,65 @@ async def test_recommend_builds_endpoint_with_owned_cpu(db_session: AsyncSession
     assert build["parts"]["cpu"]["owned"] is True
     assert build["purchase_cost_brl"] == 4470.0
     assert build["total_build_cost_brl"] == 5770.0
+
+
+def test_high_budget_selects_850w_atx3_psu_even_with_cheaper_650w_options() -> None:
+    cpu = _cand(ComponentCategory.CPU, "Ryzen 7 9800X3D", 3000, 92, {"socket": "AM5", "tdp_w": 120})
+    gpu = _cand(ComponentCategory.GPU, "RTX 5070", 4000, 88, {"tdp_w": 250})
+    mobo = _cand(
+        ComponentCategory.MOTHERBOARD,
+        "B850M",
+        900,
+        82,
+        {
+            "socket": "AM5",
+            "memory_type": "DDR5",
+            "memory_slots": 4,
+            "m2_slots": 2,
+            "pcie_x16_gen": 5,
+            "vrm_max_tdp_w": 180,
+        },
+    )
+    ram = _cand(
+        ComponentCategory.RAM,
+        "32GB (2x16GB) DDR5",
+        850,
+        85,
+        {"generation": "DDR5", "module_count": 2, "capacity_gb": 32},
+    )
+    ssd = _cand(ComponentCategory.SSD, "1TB NVMe", 420, 75, {"is_nvme": True})
+
+    cheap_psus = [
+        _cand(
+            ComponentCategory.PSU,
+            f"Budget 600W #{i}",
+            250 + i * 10,
+            60,
+            {"wattage_w": 600, "atx_version": "2.4", "quality_tier": "C"},
+        )
+        for i in range(7)
+    ]
+    psu_850_atx3 = _cand(
+        ComponentCategory.PSU,
+        "XPG Core Reactor II VE 850",
+        550,
+        88,
+        {"wattage_w": 850, "atx_version": "3.1", "has_12v_2x6": True, "quality_tier": "A"},
+        longevity=92.0,
+    )
+
+    pool = {
+        ComponentCategory.CPU: [cpu],
+        ComponentCategory.GPU: [gpu],
+        ComponentCategory.MOTHERBOARD: [mobo],
+        ComponentCategory.RAM: [ram],
+        ComponentCategory.SSD: [ssd],
+        ComponentCategory.PSU: [*cheap_psus, psu_850_atx3],
+    }
+
+    builds = BuildOptimizer().recommend(
+        candidates_by_category=pool,
+        request=BuildRecommendRequest(budget=10000.0, use_case="competitive", resolution="1080p"),
+    )
+    assert len(builds) == 1
+    assert builds[0].parts["psu"].name == "XPG Core Reactor II VE 850"

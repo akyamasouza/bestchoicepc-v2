@@ -72,6 +72,34 @@ def _build_specs_input(
     )
 
 
+def _ram_sort_key(
+    ram: PricedCandidate, *, target_capacity_gb: int
+) -> tuple[int, int, float]:
+    module_count = int(ram.specs.get("module_count") or 1)
+    capacity_gb = int(ram.specs.get("capacity_gb") or 8)
+    dual_penalty = 0 if module_count >= 2 else 1
+    cap_penalty = 0 if capacity_gb >= target_capacity_gb else 1
+    return (dual_penalty, cap_penalty, ram.price_brl / max(ram.composite_score, 1.0))
+
+
+def _select_psu_candidates(pool: list[PricedCandidate]) -> list[PricedCandidate]:
+    bands: dict[str, list[PricedCandidate]] = {"entry": [], "mid": [], "high": []}
+    for psu in pool:
+        wattage = int(psu.specs.get("wattage_w") or 0)
+        if wattage >= 850:
+            bands["high"].append(psu)
+        elif wattage >= 700:
+            bands["mid"].append(psu)
+        else:
+            bands["entry"].append(psu)
+
+    selected: list[PricedCandidate] = []
+    for band_items in bands.values():
+        band_items.sort(key=lambda p: p.price_brl / max(p.composite_score, 1.0))
+        selected.extend(band_items[:4])
+    return selected
+
+
 class BuildOptimizer:
     def __init__(self, compat_engine: CompatibilityEngine | None = None) -> None:
         self.compat_engine = compat_engine or CompatibilityEngine()
@@ -82,6 +110,9 @@ class BuildOptimizer:
         candidates_by_category: dict[ComponentCategory, list[PricedCandidate]],
         request: BuildRecommendRequest,
     ) -> list[RecommendedBuild]:
+        effective_budget = max(500.0, request.budget - request.reserve_for_case_cooler_brl)
+        target_ram_gb = 32 if effective_budget >= 8000.0 else 16
+
         filtered: dict[ComponentCategory, list[PricedCandidate]] = {}
         for category in ComponentCategory:
             owned_id = request.owned_parts.get(category)
@@ -98,13 +129,45 @@ class BuildOptimizer:
                     continue
                 if item.market_status == "stale" and not request.include_stale:
                     continue
-                if item.price_brl <= 0 or item.price_brl > request.budget:
+                if item.price_brl <= 0 or item.price_brl > effective_budget:
                     continue
                 eligible.append(item)
 
             if not eligible:
                 return []
-            filtered[category] = select_pareto_frontier(eligible, max_items=10)
+            if category == ComponentCategory.CPU:
+                by_sock: dict[str, list[PricedCandidate]] = defaultdict(list)
+                for item in eligible:
+                    by_sock[_norm(str(item.specs.get("socket") or ""))].append(item)
+                filtered[category] = [
+                    p
+                    for group in by_sock.values()
+                    for p in select_pareto_frontier(group, max_items=6)
+                ]
+            elif category == ComponentCategory.MOTHERBOARD:
+                by_plat: dict[tuple[str, str], list[PricedCandidate]] = defaultdict(list)
+                for item in eligible:
+                    key = (
+                        _norm(str(item.specs.get("socket") or "")),
+                        _norm(str(item.specs.get("memory_type") or "")),
+                    )
+                    by_plat[key].append(item)
+                filtered[category] = [
+                    p
+                    for group in by_plat.values()
+                    for p in select_pareto_frontier(group, max_items=6)
+                ]
+            elif category == ComponentCategory.RAM:
+                by_gen: dict[str, list[PricedCandidate]] = defaultdict(list)
+                for item in eligible:
+                    by_gen[_norm(str(item.specs.get("generation") or ""))].append(item)
+                filtered[category] = [
+                    p
+                    for group in by_gen.values()
+                    for p in select_pareto_frontier(group, max_items=6)
+                ]
+            else:
+                filtered[category] = select_pareto_frontier(eligible, max_items=10)
 
         # Group motherboards by (socket, memory_type) and RAM by memory_type
         mobos_by_platform: dict[tuple[str, str], list[PricedCandidate]] = defaultdict(list)
@@ -120,7 +183,7 @@ class BuildOptimizer:
             rams_by_gen[_norm(str(ram.specs.get("generation") or ""))].append(ram)
 
         ssds = sorted(filtered[ComponentCategory.SSD], key=lambda s: s.price_brl)[:6]
-        psus = sorted(filtered[ComponentCategory.PSU], key=lambda p: p.price_brl)[:6]
+        psus = _select_psu_candidates(filtered[ComponentCategory.PSU])
 
         results: list[RecommendedBuild] = []
         seen_pairs: set[tuple[uuid.UUID, uuid.UUID, str]] = set()
@@ -143,7 +206,7 @@ class BuildOptimizer:
                     )
                     ram = min(
                         rams_by_gen[mem],
-                        key=lambda r: r.price_brl / max(r.composite_score, 1.0),
+                        key=lambda r: _ram_sort_key(r, target_capacity_gb=target_ram_gb),
                     )
 
                     # Pick cheapest compatible SSD + PSU, or best-value within budget
@@ -152,7 +215,7 @@ class BuildOptimizer:
                         for psu in psus:
                             parts = (cpu, gpu, mobo, ram, ssd, psu)
                             purchase_cost = sum(0.0 if p.is_owned else p.price_brl for p in parts)
-                            if purchase_cost > request.budget:
+                            if purchase_cost > effective_budget:
                                 continue
 
                             specs_input = _build_specs_input(cpu, gpu, mobo, ram, ssd, psu)
@@ -170,9 +233,19 @@ class BuildOptimizer:
                                 use_case=request.use_case,
                                 resolution=request.resolution,
                                 strategy=request.strategy,
-                                budget=request.budget,
+                                budget=effective_budget,
                                 compat_report=compat_report,
                             )
+                            if request.reserve_for_case_cooler_brl > 0:
+                                reasons.append(
+                                    "Reserva para gabinete/cooler aplicada: "
+                                    f"R$ {request.reserve_for_case_cooler_brl:,.2f}."
+                                )
+                            else:
+                                reasons.append(
+                                    "Nota: orçamento cobre as 6 peças principais "
+                                    "(reserve margem para gabinete e cooler)."
+                                )
                             total_cost = round(sum(p.price_brl for p in parts), 2)
                             candidate_build = RecommendedBuild(
                                 final_score=final_score,
