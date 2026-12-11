@@ -21,6 +21,12 @@ _STORE_ALIASES = {
 }
 
 _VARIANT_MARKERS = ("ti", "super", "xt", "xtx", "x3d", "gre", "ultra", "max")
+_UNIT_SUFFIX_RE = re.compile(r"^(\d{3,5})(?:w|gb|tb|mhz|mts)$")
+
+
+def _extract_model_tokens(norm_text: str) -> set[str]:
+    raw_tokens = re.findall(r"\b\d{3,5}[a-z0-9]*\b", norm_text)
+    return {_UNIT_SUFFIX_RE.sub(r"\1", tok) for tok in raw_tokens}
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +114,23 @@ def passes_variant_guardrail(query_text: str, candidate_name: str) -> bool:
         if (marker in q_tokens) != (marker in c_tokens):
             return False
 
-    q_models = set(re.findall(r"\b\d{3,5}[a-z0-9]*\b", q_norm))
-    c_models = set(re.findall(r"\b\d{3,5}[a-z0-9]*\b", c_norm))
+    q_caps = set(re.findall(r"\b(\d{1,4})\s*(?:gb|tb)\b", q_norm))
+    c_caps = set(re.findall(r"\b(\d{1,4})\s*(?:gb|tb)\b", c_norm))
+    if q_caps and c_caps and q_caps.isdisjoint(c_caps):
+        return False
+
+    q_kits = set(re.findall(r"\b(\d+)\s*x\s*(\d+)\b", q_norm))
+    c_kits = set(re.findall(r"\b(\d+)\s*x\s*(\d+)\b", c_norm))
+    if (q_kits or c_kits) and q_kits != c_kits:
+        # Allow kit match only when both omit explicit NxM or match exactly
+        if q_kits and c_kits:
+            return False
+        # Reject matching a single-module offer (e.g. 1x8gb) to a multi-module kit (e.g. 4x32gb)
+        if any(int(cnt) > 1 for cnt, _ in q_kits | c_kits):
+            return False
+
+    q_models = _extract_model_tokens(q_norm)
+    c_models = _extract_model_tokens(c_norm)
     return not (q_models and c_models and q_models.isdisjoint(c_models))
 
 
@@ -145,24 +166,30 @@ class DeterministicCatalogMatcher:
         if alias_hit is not None:
             return MatchOutcome(component_id=alias_hit, strategy="exact_alias", confidence=0.98)
 
-        # 3. Fuzzy match (pg_trgm on Postgres, SequenceMatcher fallback elsewhere)
+        # 3. Fuzzy + containment match (pg_trgm on Postgres, SequenceMatcher fallback elsewhere)
         dialect_name = self.session.bind.dialect.name if self.session.bind else "sqlite"
         if dialect_name == "postgresql":
             stmt = text(
                 "SELECT ca.component_id, c.canonical_name, "
-                "similarity(ca.normalized_alias, :q) AS sim "
+                "word_similarity(ca.normalized_alias, :q) AS wsim, "
+                "CASE WHEN length(ca.normalized_alias) >= 5 "
+                "     AND :q LIKE '%' || ca.normalized_alias || '%' THEN 1 ELSE 0 END AS contains_alias "
                 "FROM component_aliases ca "
                 "JOIN components c ON c.id = ca.component_id "
-                "WHERE similarity(ca.normalized_alias, :q) >= 0.55 "
-                "ORDER BY sim DESC LIMIT 5"
+                "WHERE (length(ca.normalized_alias) >= 5 "
+                "       AND :q LIKE '%' || ca.normalized_alias || '%') "
+                "   OR word_similarity(ca.normalized_alias, :q) >= 0.50 "
+                "ORDER BY contains_alias DESC, length(ca.normalized_alias) DESC, wsim DESC "
+                "LIMIT 10"
             )
             rows = (await self.session.execute(stmt, {"q": norm_title})).all()
-            for comp_id, canonical_name, sim in rows:
+            for comp_id, canonical_name, wsim, contains_alias in rows:
                 if passes_variant_guardrail(norm_title, canonical_name):
+                    conf = max(float(wsim), 0.90 if contains_alias else 0.0)
                     return MatchOutcome(
                         component_id=comp_id,
                         strategy="pg_trgm",
-                        confidence=round(float(sim), 3),
+                        confidence=round(conf, 3),
                     )
             return MatchOutcome(component_id=None, strategy="no_match", confidence=0.0)
 

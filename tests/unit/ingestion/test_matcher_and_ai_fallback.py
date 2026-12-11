@@ -44,6 +44,14 @@ def test_parse_offer_text_and_variant_guardrail() -> None:
 
     assert passes_variant_guardrail("RTX 4060 8GB", "GeForce RTX 4060") is True
     assert passes_variant_guardrail("RTX 4060 8GB", "GeForce RTX 4060 Ti") is False
+    assert passes_variant_guardrail("RTX 5070 12GB GDDR7 Gaming OC", "GeForce RTX 5070") is True
+    assert passes_variant_guardrail("RTX 5070 12GB GDDR7 Gaming OC", "GeForce RTX 5070 Ti") is False
+    assert passes_variant_guardrail("Fonte XPG Core Reactor II VE, 850W, 80 Plus Gold", "XPG Core Reactor II VE 850") is True
+    assert passes_variant_guardrail("Fonte XPG Core Reactor II VE, 850W", "XPG Core Reactor II VE 750") is False
+    assert passes_variant_guardrail(
+        "Memoria Kingston Fury Beast, RGB, 8GB (1x8GB), DDR5, 5600MHz",
+        "Memória RAM Kingston Fury Beast, 128GB (4x32GB), 5600MHz, DDR5",
+    ) is False
     assert passes_variant_guardrail("Ryzen 5 5600", "AMD Ryzen 5 5600X3D") is False
 
 

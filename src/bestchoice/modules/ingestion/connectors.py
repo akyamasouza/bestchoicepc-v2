@@ -79,7 +79,9 @@ class KabumRetailConnector:
         self._http_client = http_client
 
     async def fetch_recent(self, *, limit: int = 50) -> list[RawOfferPayload]:
-        per_category = max(1, min(30, limit // len(self.category_paths) or 5))
+        per_category = max(
+            1, (limit + len(self.category_paths) - 1) // len(self.category_paths)
+        )
         now = datetime.now(UTC)
         payloads: list[RawOfferPayload] = []
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -88,40 +90,59 @@ class KabumRetailConnector:
         client = self._http_client or httpx.AsyncClient(timeout=15.0, headers=headers)
         try:
             for cat_path in self.category_paths:
-                url = (
-                    f"{self.base_url}/{cat_path}"
-                    f"?page_number=1&page_size={per_category}&facet_filters=&sort=most_searched"
-                )
-                resp = await client.get(url)
-                resp.raise_for_status()
-                items = resp.json().get("data", [])
-                for item in items:
-                    attrs = item.get("attributes", {})
-                    if not attrs.get("available"):
-                        continue
-                    title = str(attrs.get("title") or "").strip()
-                    price_pix = attrs.get("price_with_discount") or attrs.get("price")
-                    price_card = attrs.get("price") or price_pix
-                    if not title or not price_pix:
-                        continue
-                    prod_id = item.get("id")
-                    prod_url = f"https://www.kabum.com.br/produto/{prod_id}"
-                    pix_str = f"{float(price_pix):.2f}".replace(".", ",")
-                    card_str = f"{float(price_card):.2f}".replace(".", ",")
-                    raw_text = (
-                        f"{title}\n"
-                        f"R$ {pix_str} no pix ou R$ {card_str} no cartao\n"
-                        f"{prod_url}"
+                seen_ids: set[str] = set()
+                cat_added = 0
+                page_number = 1
+                while cat_added < per_category and page_number <= 4 and len(payloads) < limit:
+                    page_size = min(50, per_category - cat_added)
+                    url = (
+                        f"{self.base_url}/{cat_path}"
+                        f"?page_number={page_number}&page_size={page_size}"
+                        "&facet_filters=&sort=most_searched"
                     )
-                    payloads.append(
-                        RawOfferPayload(
-                            source_connector=self.source_name,
-                            external_id=f"kabum:{prod_id}:{now.strftime('%Y%m%d')}",
-                            raw_text=raw_text,
-                            observed_at=now,
-                            url=prod_url,
+                    resp = await client.get(url)
+                    resp.raise_for_status()
+                    items = resp.json().get("data", [])
+                    if not items:
+                        break
+                    new_on_page = 0
+                    for item in items:
+                        if cat_added >= per_category or len(payloads) >= limit:
+                            break
+                        prod_id = str(item.get("id") or "")
+                        if not prod_id or prod_id in seen_ids:
+                            continue
+                        seen_ids.add(prod_id)
+                        new_on_page += 1
+                        attrs = item.get("attributes", {})
+                        if not attrs.get("available"):
+                            continue
+                        title = str(attrs.get("title") or "").strip()
+                        price_pix = attrs.get("price_with_discount") or attrs.get("price")
+                        price_card = attrs.get("price") or price_pix
+                        if not title or not price_pix:
+                            continue
+                        prod_url = f"https://www.kabum.com.br/produto/{prod_id}"
+                        pix_str = f"{float(price_pix):.2f}".replace(".", ",")
+                        card_str = f"{float(price_card):.2f}".replace(".", ",")
+                        raw_text = (
+                            f"{title}\n"
+                            f"R$ {pix_str} no pix ou R$ {card_str} no cartao\n"
+                            f"{prod_url}"
                         )
-                    )
+                        payloads.append(
+                            RawOfferPayload(
+                                source_connector=self.source_name,
+                                external_id=f"kabum:{prod_id}:{now.strftime('%Y%m%d')}",
+                                raw_text=raw_text,
+                                observed_at=now,
+                                url=prod_url,
+                            )
+                        )
+                        cat_added += 1
+                    if new_on_page == 0 or len(items) < page_size:
+                        break
+                    page_number += 1
         finally:
             if own_client:
                 await client.aclose()

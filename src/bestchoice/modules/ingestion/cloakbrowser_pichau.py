@@ -142,23 +142,37 @@ class PichauCloakBrowserConnector:
     async def fetch_recent(self, *, limit: int = 50) -> list[RawOfferPayload]:
         now = datetime.now(UTC)
         payloads: list[RawOfferPayload] = []
+        per_category = max(1, (limit + len(_CATEGORIES) - 1) // len(_CATEGORIES))
 
         for category in _CATEGORIES:
             if len(payloads) >= limit:
                 break
-            url = f"{_PICHAU_BASE_URL}/{category}"
-            try:
-                page_html = await self.fetch_page_html(url)
-                remaining = limit - len(payloads)
-                payloads.extend(
-                    _parse_pichau_cards(
+            cat_added = 0
+            max_pages = 2 if per_category > 24 else 1
+            for page_num in range(1, max_pages + 1):
+                if cat_added >= per_category or len(payloads) >= limit:
+                    break
+                url = (
+                    f"{_PICHAU_BASE_URL}/{category}"
+                    if page_num == 1
+                    else f"{_PICHAU_BASE_URL}/{category}?page={page_num}"
+                )
+                try:
+                    page_html = await self.fetch_page_html(url)
+                    remaining = min(per_category - cat_added, limit - len(payloads))
+                    parsed = _parse_pichau_cards(
                         page_html,
                         source_name=self.source_name,
                         observed_at=now,
                         limit=remaining,
                     )
-                )
-            except Exception:
-                logger.exception("Pichau CloakBrowser fetch failed for %s", category)
+                    payloads.extend(parsed)
+                    cat_added += len(parsed)
+                except Exception:
+                    logger.exception(
+                        "Pichau CloakBrowser fetch failed for %s page=%d",
+                        category,
+                        page_num,
+                    )
 
         return payloads[:limit]
