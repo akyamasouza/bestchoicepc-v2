@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
@@ -20,7 +20,7 @@ router = APIRouter(
 
 
 class SyncTriggerRequest(BaseModel):
-    connector: str = "telegram"
+    connector: Literal["telegram", "kabum"] = "telegram"
     limit: int = Field(default=50, ge=1, le=200)
 
 

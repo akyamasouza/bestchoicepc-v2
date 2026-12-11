@@ -92,28 +92,31 @@ class CybeneticsConnector:
         rows = parse_html_table(resp.text)
         items: list[FetchedTechComponent] = []
         for row in rows:
-            if len(row) < 4:
+            if len(row) < 5:
                 continue
-            name = row[0].strip()
-            if not name or name.lower() in ("model", "psu", "name"):
+            brand = row[0].strip()
+            model = row[1].strip()
+            if not model or brand.lower() == "manufacturer":
                 continue
-            score = _extract_float(row[-1])
+            name = model if model.lower().startswith(brand.lower()) else f"{brand} {model}"
+            score = _extract_float(row[4])
             if score is None:
                 continue
             wattage = _extract_wattage(name)
-            eff = _extract_efficiency(" ".join(row))
+            eff = _extract_efficiency(row[2])
+            noise = row[3].strip() or None
             atx_ver = "ATX3.1" if "3.1" in name else ("ATX3.0" if "3.0" in name else None)
-            brand = name.split()[0] if name else None
             items.append(
                 FetchedTechComponent(
                     category=ComponentCategory.PSU,
                     slug=slugify(ComponentCategory.PSU, name, None),
                     canonical_name=name[:300],
-                    brand=brand,
+                    brand=brand[:100] if brand else None,
                     specs={
                         "wattage_w": wattage,
                         "atx_version": atx_ver,
                         "efficiency_rating": eff,
+                        "noise_rating": noise[:20] if noise else None,
                         "has_12v_2x6": atx_ver is not None,
                     },
                     benchmarks=[("cybenetics", "cybenetics_score", score)],
@@ -134,19 +137,27 @@ class SsdTesterConnector:
         rows = parse_html_table(resp.text)
         items: list[FetchedTechComponent] = []
         for row in rows:
-            if len(row) < 3:
+            if len(row) < 10:
                 continue
-            name = row[1].strip() if row[0].isdigit() and len(row) > 3 else row[0].strip()
-            if not name or name.lower() in ("model", "ssd", "name"):
+            score = _extract_float(row[0])
+            name = row[1].strip()
+            if score is None or not name or name.lower() == "product name":
                 continue
-            score = _extract_float(row[-1])
-            if score is None:
-                continue
-            joined = " ".join(row).upper()
-            cap_gb = _extract_capacity_gb(name)
-            nand = "TLC" if "TLC" in joined else ("QLC" if "QLC" in joined else None)
-            has_dram = True if "YES" in joined or "DRAM" in joined else None
-            pcie_gen = 5 if "5.0" in joined else (4 if "4.0" in joined else 3)
+            cap_gb = _extract_capacity_gb(row[3] or name)
+            nand_raw = row[4].strip().upper()
+            nand = "TLC" if "TLC" in nand_raw else ("QLC" if "QLC" in nand_raw else None)
+            dram_raw = row[5].strip().lower()
+            has_dram = (
+                True
+                if ("yes" in dram_raw or "✓" in dram_raw)
+                else (False if ("no" in dram_raw or "✗" in dram_raw or dram_raw == "-") else None)
+            )
+            tbw = _extract_int(row[6])
+            iface = row[9].strip() or "PCIe 4.0 x4"
+            is_nvme = "pcie" in iface.lower() or "nvme" in iface.lower()
+            pcie_gen = (
+                5 if "5.0" in iface else (4 if "4.0" in iface else (3 if "3.0" in iface else None))
+            )
             items.append(
                 FetchedTechComponent(
                     category=ComponentCategory.SSD,
@@ -155,11 +166,12 @@ class SsdTesterConnector:
                     brand=name.split()[0] if name else None,
                     specs={
                         "capacity_gb": cap_gb,
-                        "interface": f"PCIe {pcie_gen}.0 x4",
-                        "is_nvme": True,
+                        "interface": iface[:40],
+                        "is_nvme": is_nvme,
                         "pcie_gen": pcie_gen,
                         "nand_type": nand,
                         "has_dram": has_dram,
+                        "tbw": tbw,
                     },
                     benchmarks=[("ssd_tester", "ssd_tester_score", score)],
                 )
@@ -173,6 +185,16 @@ def _extract_float(text_val: str) -> float | None:
         return None
     try:
         return float(match.group(1))
+    except ValueError:
+        return None
+
+
+def _extract_int(text_val: str) -> int | None:
+    match = re.search(r"(\d+)", text_val.replace(",", "").replace(".", ""))
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
     except ValueError:
         return None
 

@@ -7,7 +7,11 @@ import time
 from bestchoice.core.config import settings
 from bestchoice.core.db import async_session_factory
 from bestchoice.core.logging import configure_logging
-from bestchoice.modules.ingestion.connectors import TelegramConnector
+from bestchoice.modules.ingestion.connectors import (
+    KabumRetailConnector,
+    OfferConnector,
+    TelegramConnector,
+)
 from bestchoice.modules.ingestion.jobs import IngestionPipelineService, JobQueueService
 from bestchoice.modules.ingestion.tech_sources import (
     CybeneticsConnector,
@@ -31,17 +35,24 @@ async def process_next_job() -> bool:
 
         try:
             if job.job_type == "sync_offers":
-                connector = TelegramConnector(
-                    api_id=settings.telegram_api_id,
-                    api_hash=settings.telegram_api_hash,
-                    session_path=settings.telegram_session_path,
-                    channel=settings.telegram_default_channel,
-                )
+                connector_name = str(job.payload.get("connector", "telegram"))
+                connector: OfferConnector
+                if connector_name == "kabum":
+                    connector = KabumRetailConnector()
+                else:
+                    connector = TelegramConnector(
+                        api_id=settings.telegram_api_id,
+                        api_hash=settings.telegram_api_hash,
+                        session_path=settings.telegram_session_path,
+                        channel=settings.telegram_default_channel,
+                    )
                 limit = int(job.payload.get("limit", 50))
                 stats = await IngestionPipelineService(session).run_connector(
                     connector, limit=limit
                 )
-                logger.info("Job %s sync_offers finished: %s", job.id, stats)
+                logger.info(
+                    "Job %s sync_offers (%s) finished: %s", job.id, connector_name, stats
+                )
             elif job.job_type == "recompute_ranking":
                 version = str(job.payload.get("version", "2.0.0"))
                 notes = job.payload.get("notes")
@@ -77,7 +88,11 @@ async def _enqueue_periodic_jobs(
     now = time.monotonic()
     if now - last_daily >= _DAILY_SYNC_SECONDS:
         async with async_session_factory() as session:
-            await JobQueueService(session).enqueue(job_type="sync_offers", payload={"limit": 100})
+            queue = JobQueueService(session)
+            await queue.enqueue(job_type="sync_offers", payload={"connector": "kabum", "limit": 60})
+            await queue.enqueue(
+                job_type="sync_offers", payload={"connector": "telegram", "limit": 100}
+            )
         last_daily = now
     if now - last_weekly >= _WEEKLY_TECH_SECONDS:
         async with async_session_factory() as session:

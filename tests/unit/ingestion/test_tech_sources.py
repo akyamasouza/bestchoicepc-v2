@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from bestchoice.core.db import Base
 from bestchoice.modules.catalog.enums import ComponentCategory
 from bestchoice.modules.catalog.models import BenchmarkMeasurement, Component, ComponentAlias
+from bestchoice.modules.ingestion.connectors import KabumRetailConnector
+from bestchoice.modules.ingestion.matcher import parse_offer_text
 from bestchoice.modules.ingestion.tech_sources import (
     CybeneticsConnector,
     SsdTesterConnector,
@@ -16,15 +18,28 @@ from bestchoice.modules.ingestion.tech_sources import (
 
 _CYBENETICS_HTML = """
 <table>
-  <tr><th>Model</th><th>Efficiency</th><th>Noise</th><th>Score</th></tr>
-  <tr><td>Corsair RM850x ATX 3.1</td><td>GOLD</td><td>A-</td><td>91.5</td></tr>
+  <tr>
+    <th>Manufacturer</th><th>Model</th><th>Efficiency Rating</th>
+    <th>Noise Rating</th><th>Total Score</th>
+  </tr>
+  <tr>
+    <td>Corsair</td><td>RM850x ATX 3.1</td><td>GOLD</td><td>A-</td><td>91.5</td>
+  </tr>
 </table>
 """
 
 _SSD_TESTER_HTML = """
 <table>
-  <tr><th>#</th><th>Model</th><th>Details</th><th>Score</th></tr>
-  <tr><td>1</td><td>Kingston KC3000 2TB</td><td>PCIe 4.0 TLC DRAM YES</td><td>11200</td></tr>
+  <tr>
+    <th>Score</th><th>Product name</th><th>Image</th><th>Capacity</th>
+    <th>NAND</th><th>DRAM</th><th>TBW</th><th>Warranty</th>
+    <th>Controller</th><th>Interface</th>
+  </tr>
+  <tr>
+    <td>11200</td><td>Kingston KC3000 2TB</td><td></td><td>2048 GB</td>
+    <td>TLC</td><td>✓ Yes</td><td>1600 TB</td><td>5 Years</td>
+    <td>Phison E18</td><td>PCIe 4.0 x4</td>
+  </tr>
 </table>
 """
 
@@ -62,7 +77,6 @@ async def test_refresh_from_connectors_and_resilience(db_session: AsyncSession) 
     assert len(comps) == 1
     assert comps[0].canonical_name == "Corsair RM850x ATX 3.1"
 
-    # Now test SSD-Tester succeeding
     def handler_ssd(request: httpx.Request) -> httpx.Response:
         if "ssd-tester" in str(request.url):
             return httpx.Response(200, text=_SSD_TESTER_HTML)
@@ -114,3 +128,41 @@ async def test_import_benchmarks_feed(db_session: AsyncSession) -> None:
     assert result == {"updated": 1, "not_found": 1}
     bm = (await db_session.execute(select(BenchmarkMeasurement))).scalar_one()
     assert bm.value == 102.5
+
+
+async def test_kabum_retail_connector() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "1053828",
+                        "attributes": {
+                            "title": "Processador AMD Ryzen 7 5800X3D",
+                            "available": True,
+                            "price": 3411.75,
+                            "price_with_discount": 2899.99,
+                        },
+                    },
+                    {
+                        "id": "999",
+                        "attributes": {
+                            "title": "Produto Indisponivel",
+                            "available": False,
+                            "price": 100.0,
+                        },
+                    },
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        connector = KabumRetailConnector(http_client=http_client)
+        items = await connector.fetch_recent(limit=12)
+
+    assert len(items) == 6  # 1 available per category * 6 categories
+    parsed = parse_offer_text(items[0].raw_text, fallback_url=items[0].url)
+    assert parsed.store_slug == "kabum"
+    assert parsed.price_pix == 2899.99
+    assert parsed.price_card == 3411.75
